@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hyper-Realistic Drone Simulator</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Courier New', monospace; }
+canvas { display: block; width: 100%; height: 100%; }
+
+#hud {
+  position: fixed; top: 0; left: 0; width: 100%; padding: 10px 20px;
+  color: #0f0; font-size: 13px; z-index: 10; pointer-events: none;
+  text-shadow: 0 0 4px rgba(0,255,0,0.5);
+  display: flex; justify-content: space-between;
+}
+#hud .left { text-align: left; }
+#hud .right { text-align: right; }
+#hud .ctrl-hint { font-size: 11px; color: #0a0; margin-top: 4px; }
+#hud .ctrl-hint span { display: inline-block; margin-right: 12px; }
+
+#fpv-overlay {
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+  z-index: 5; pointer-events: none; display: none;
+}
+#fpv-overlay.active { display: block; }
+
+#vignette {
+  position: absolute; inset: 0;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.8) 100%);
+}
+
+#static-noise {
+  position: absolute; inset: 0;
+  opacity: 0.035;
+  background-image:
+    repeating-conic-gradient(#fff 0% 25%, transparent 0% 50%),
+    repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(255,255,255,0.08) 2px, rgba(255,255,255,0.08) 4px);
+  background-size: 3px 3px, 4px 4px;
+  animation: noiseScroll 0.05s infinite steps(4);
+}
+@keyframes noiseScroll {
+  0% { transform: translate(0,0) scale(1); }
+  25% { transform: translate(-1px,1px) scale(1.01); }
+  50% { transform: translate(2px,-1px) scale(0.99); }
+  75% { transform: translate(-1px,-1px) scale(1.005); }
+  100% { transform: translate(1px,1px) scale(1); }
+}
+
+#osd {
+  position: absolute; inset: 20px;
+  color: #0f0; font-size: 14px;
+  text-shadow: 0 0 6px rgba(0,255,0,0.6), 0 0 2px #000;
+}
+#osd .top-left { position: absolute; top: 0; left: 0; }
+#osd .top-right { position: absolute; top: 0; right: 0; text-align: right; }
+#osd .bottom-center { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); text-align: center; }
+#osd .bottom-left { position: absolute; bottom: 30px; left: 0; }
+#osd .bottom-right { position: absolute; bottom: 30px; right: 0; text-align: right; }
+.osd-line { margin-bottom: 2px; letter-spacing: 1px; }
+.osd-line.big { font-size: 22px; font-weight: bold; }
+
+#artificial-horizon {
+  position: absolute; top: 50%; left: 50%;
+  width: 180px; height: 160px;
+  transform: translate(-50%, -50%);
+  overflow: hidden; border: 1px solid rgba(0,255,0,0.2); border-radius: 4px;
+}
+#horizon-bg {
+  position: absolute; width: 100%; height: 200%;
+  top: -50%; left: 0;
+}
+#horizon-bg .sky { height: 50%; background: rgba(0,80,180,0.2); border-bottom: 1px solid #0f0; }
+#horizon-bg .ground { height: 50%; background: rgba(80,50,15,0.18); }
+#horizon-cross {
+  position: absolute; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 60px; height: 60px;
+}
+#horizon-cross::before, #horizon-cross::after {
+  content: ''; position: absolute; background: #0f0;
+  box-shadow: 0 0 4px rgba(0,255,0,0.6);
+}
+#horizon-cross::before { width: 2px; height: 100%; left: 50%; transform: translateX(-50%); }
+#horizon-cross::after { width: 100%; height: 2px; top: 50%; transform: translateY(-50%); }
+.horizon-mark {
+  position: absolute; left: 50%; color: #0f0; font-size: 10px;
+  text-shadow: 0 0 4px rgba(0,255,0,0.5); transform: translateX(-50%);
+  opacity: 0.5; pointer-events: none;
+}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div class="left">
+    <div id="hud-mode">ACRO MODE</div>
+    <div id="hud-view">3RD PERSON VIEW</div>
+    <div class="ctrl-hint">
+      <span>W/S Pitch</span><span>A/D Roll</span><span>Q/E Yaw</span>
+      <span>R/F Throttle</span><span>SPACE View</span><span>TAB Mode</span>
+    </div>
+  </div>
+  <div class="right">
+    <span id="hud-alt">ALT: 0.0 m</span> |
+    <span id="hud-spd">SPD: 0.0 m/s</span> |
+    <span id="hud-thr">THR: 0%</span>
+  </div>
+</div>
+
+<div id="fpv-overlay">
+  <div id="vignette"></div>
+  <div id="static-noise"></div>
+  <div id="osd">
+    <div class="top-left">
+      <div class="osd-line" id="osd-alt">ALT: 0.0m</div>
+      <div class="osd-line" id="osd-spd">SPD: 0.0m/s</div>
+      <div class="osd-line">VOLT: 14.8V</div>
+    </div>
+    <div class="top-right">
+      <div class="osd-line" id="osd-mode">ACRO</div>
+      <div class="osd-line">RSSI: 98%</div>
+      <div class="osd-line" id="osd-time">TIME: 00:00</div>
+    </div>
+    <div id="artificial-horizon">
+      <div id="horizon-bg">
+        <div class="sky"></div>
+        <div class="ground"></div>
+      </div>
+      <div id="horizon-cross"></div>
+      <div class="horizon-mark" style="top:calc(50% - 36px);">-10</div>
+      <div class="horizon-mark" style="top:calc(50% - 18px);">-5</div>
+      <div class="horizon-mark" style="top:calc(50% + 14px);">+5</div>
+      <div class="horizon-mark" style="top:calc(50% + 32px);">+10</div>
+    </div>
+    <div class="bottom-center">
+      <div class="osd-line big" id="osd-thr">THR: 0%</div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ============================================================
+// DRONE SIMULATOR - Physics + Rendering + Controls
+// ============================================================
+
+// ---------- constants ----------
+const GRAVITY = 9.81;
+const DRONE_MASS = 0.5;
+const MAX_THRUST_PER_MOTOR = 3.2;
+const DRAG_COEF = 0.02;
+const ARM_LENGTH = 0.15;
+const TORQUE_SCALE = 0.008;
+const INERTIA = 0.0015;
+const ANGULAR_DRAG = 0.06;
+const GROUND_Y = 0.0;
+const CHASE_DIST = 4.5;
+const CHASE_HEIGHT = 2.8;
+
+// rate mode params
+const MAX_PITCH_RATE = 14.0;
+const MAX_ROLL_RATE = 14.0;
+const MAX_YAW_RATE = 10.0;
+const RATE_STRENGTH = 10.0;
+
+// angle mode params
+const MAX_ANGLE = 1.0;
+const ANGLE_STRENGTH = 18.0;
+const ANGLE_DAMPING = 7.0;
+
+const PHYSICS_DT = 1 / 120;
+const GROUND_ALT = 0.0;
+const AIR_DENSITY = 1.225;
+const REF_AREA = 0.02;
+const MOTOR_TIME_CONST = 0.02;
+
+// ---------- state ----------
+let scene, renderer, camera3p, cameraFPV, activeCamera;
+let accumulator = 0;
+let flightTime = 0;
+
+const drone = {
+  position: new THREE.Vector3(0, 0.3, 0),
+  velocity: new THREE.Vector3(0, 0, 0),
+  quaternion: new THREE.Quaternion(),
+  angularVelocity: new THREE.Vector3(0, 0, 0),
+  motorCmd: [0, 0, 0, 0],
+  prevMotorCmd: [0, 0, 0, 0],
+  motorRPM: [0, 0, 0, 0]
+};
+
+const controls = { throttle: 0, pitch: 0, roll: 0, yaw: 0 };
+let acroMode = true;
+let fpvView = false;
+const keys = {};
+let gamepadIdx = -1;
+
+// ---------- THREE.JS SETUP ----------
+function initScene() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x6ba3d6);
+  scene.fog = new THREE.Fog(0x6ba3d6, 80, 200);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  document.body.prepend(renderer.domElement);
+
+  const aspect = window.innerWidth / window.innerHeight;
+  camera3p = new THREE.PerspectiveCamera(55, aspect, 0.05, 500);
+  camera3p.position.set(4, 3, 6);
+  camera3p.lookAt(0, 1, 0);
+
+  cameraFPV = new THREE.PerspectiveCamera(95, aspect, 0.01, 500);
+  activeCamera = camera3p;
+
+  window.addEventListener('resize', () => {
+    const a = window.innerWidth / window.innerHeight;
+    camera3p.aspect = a; camera3p.updateProjectionMatrix();
+    cameraFPV.aspect = a; cameraFPV.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+}
+
+function initLighting() {
+  scene.add(new THREE.AmbientLight(0x404060, 0.4));
+  scene.add(new THREE.HemisphereLight(0x87CEEB, 0x3a7d44, 0.6));
+  const sun = new THREE.DirectionalLight(0xffeedd, 1.8);
+  sun.position.set(50, 80, 30);
+  sun.castShadow = true;
+  sun.shadow.mapSize.width = 2048; sun.shadow.mapSize.height = 2048;
+  sun.shadow.camera.near = 0.5; sun.shadow.camera.far = 150;
+  sun.shadow.camera.left = -40; sun.shadow.camera.right = 40;
+  sun.shadow.camera.top = 40; sun.shadow.camera.bottom = -40;
+  scene.add(sun);
+  const fill = new THREE.DirectionalLight(0x8888ff, 0.3);
+  fill.position.set(-30, 20, -20);
+  scene.add(fill);
+}
+
+// ---------- ENVIRONMENT ----------
+let ground;
+function initEnvironment() {
+  const groundMat = new THREE.MeshStandardMaterial({ color: 0x4a7c3f, roughness: 0.9 });
+  ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+  const grid = new THREE.GridHelper(200, 100, 0x3a6c2f, 0x5a8c4f);
+  grid.position.y = 0.01;
+  scene.add(grid);
+
+  const trees = [[-8,-6],[10,-5],[-12,8],[15,10],[-15,-10],[20,-15],[-20,12],[-5,20],[8,-18],[-18,-18],[25,5],[-25,-8],[30,-20],[-30,18],[6,-25],[-6,28]];
+  for (const [x, z] of trees) createTree(x, 0, z);
+  createBuilding(5, 0, 8, 1.5, 2.5, 1.5);
+  createBuilding(-7, 0, -5, 2.0, 1.8, 1.2);
+  createBuilding(12, 0, -10, 1.0, 4.0, 1.0);
+  createBuilding(-10, 0, 15, 1.8, 1.5, 1.8);
+  createBuilding(18, 0, 5, 1.2, 3.0, 1.2);
+  createBuilding(-20, 0, -15, 2.5, 2.0, 1.5);
+}
+function createTree(x, y, z) {
+  const t = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.8), new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 }));
+  t.position.set(x, y + 0.4, z); t.castShadow = true; scene.add(t);
+  const c = new THREE.Mesh(new THREE.SphereGeometry(0.5 + Math.random() * 0.3, 7, 7),
+    new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(0.28 + Math.random() * 0.06, 0.6, 0.3 + Math.random() * 0.15), roughness: 0.8 }));
+  c.position.set(x, y + 1.1 + Math.random() * 0.2, z); c.castShadow = true; scene.add(c);
+}
+
+function createBuilding(x, y, z, w, h, d) {
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(0, 0, 0.4 + Math.random() * 0.3), roughness: 0.7, metalness: 0.2 });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  mesh.position.set(x, y + h / 2, z); mesh.castShadow = true; mesh.receiveShadow = true; scene.add(mesh);
+  const winMat = new THREE.MeshStandardMaterial({ color: 0x88ccff, emissive: 0x4488aa, emissiveIntensity: 0.3 });
+  for (let wy = 0.4; wy < h - 0.4; wy += 0.8) {
+    for (let wz = -d / 2 + 0.3; wz <= d / 2 - 0.3; wz += 0.5) {
+      const win = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.3), winMat);
+      win.position.set(x + w / 2 + 0.001, y + 0.5 + wy, z + wz); win.rotation.y = Math.PI / 2; scene.add(win);
+      const win2 = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.3), winMat);
+      win2.position.set(x - w / 2 - 0.001, y + 0.5 + wy, z + wz); win2.rotation.y = -Math.PI / 2; scene.add(win2);
+    }
+  }
+}
+
+// ---------- AVATAR ----------
+let avatar;
+function initAvatar() {
+  avatar = new THREE.Group();
+  avatar.position.set(3, 0, 3);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x3355aa, roughness: 0.6 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.08, 0.3, 8), bodyMat);
+  body.position.y = 0.5; body.castShadow = true; avatar.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), new THREE.MeshStandardMaterial({ color: 0xffccaa, roughness: 0.5 }));
+  head.position.y = 0.72; head.castShadow = true; avatar.add(head);
+  const armMat = new THREE.MeshStandardMaterial({ color: 0x224488, roughness: 0.6 });
+  const armGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.3, 6);
+  const la = new THREE.Mesh(armGeo, armMat); la.position.set(-0.2, 0.55, 0); la.rotation.z = 0.25; la.rotation.x = -0.3; avatar.add(la);
+  const ra = new THREE.Mesh(armGeo, armMat); ra.position.set(0.2, 0.55, 0); ra.rotation.z = -0.25; ra.rotation.x = 0.3; avatar.add(ra);
+  const legMat = new THREE.MeshStandardMaterial({ color: 0x223366, roughness: 0.7 });
+  const legGeo = new THREE.CylinderGeometry(0.035, 0.03, 0.3, 6);
+  const ll = new THREE.Mesh(legGeo, legMat); ll.position.set(-0.08, 0.15, 0); avatar.add(ll);
+  const rl = new THREE.Mesh(legGeo, legMat); rl.position.set(0.08, 0.15, 0); avatar.add(rl);
+  scene.add(avatar);
+}
+
+// ---------- DRONE MODEL ----------
+let droneGroup, propellers = [];
+function initDrone() {
+  droneGroup = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.3, metalness: 0.5 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 0.07), bodyMat);
+  body.position.y = 0.02; body.castShadow = true; droneGroup.add(body);
+  const topMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4, metalness: 0.6 });
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.008, 0.07), topMat);
+  top.position.y = 0.04; droneGroup.add(top);
+  const armMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.4, metalness: 0.4 });
+  const d = ARM_LENGTH / Math.SQRT2;
+  const motorMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.3, metalness: 0.7 });
+  const propMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.1, transparent: true, opacity: 0.45, side: THREE.DoubleSide });
+  const positions = [[d,d],[-d,d],[d,-d],[-d,-d]];
+  const colors = [0xff3333, 0x33ff33, 0x3333ff, 0xffff33];
+  for (let i = 0; i < 4; i++) {
+    const mx = positions[i][0], mz = positions[i][1];
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.004, 0.004), armMat);
+    arm.position.set(mx * 0.7, 0.02, mz * 0.7); arm.rotation.y = Math.atan2(mz, mx); arm.castShadow = true; droneGroup.add(arm);
+    const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.01, 12), motorMat);
+    motor.position.set(mx, 0.025, mz); droneGroup.add(motor);
+    const cap = new THREE.Mesh(new THREE.CircleGeometry(0.018, 12), new THREE.MeshStandardMaterial({ color: colors[i], roughness: 0.3 }));
+    cap.position.set(mx, 0.031, mz); cap.rotation.x = -Math.PI / 2; droneGroup.add(cap);
+    const propGroup = new THREE.Group();
+    propGroup.position.set(mx, 0.04, mz);
+    const prop = new THREE.Mesh(new THREE.RingGeometry(0.004, 0.045, 24), propMat);
+    prop.rotation.x = -Math.PI / 2;
+    prop.userData = { index: i, angle: 0 };
+    propGroup.add(prop);
+    droneGroup.add(propGroup);
+    propellers.push(propGroup);
+    const nut = new THREE.Mesh(new THREE.SphereGeometry(0.004, 6, 6), new THREE.MeshStandardMaterial({ color: 0x888888, metalness: 0.8, roughness: 0.2 }));
+    nut.position.set(mx, 0.046, mz); droneGroup.add(nut);
+  }
+  const ledMat = new THREE.MeshStandardMaterial({ color: 0xff4400, emissive: 0xff4400, emissiveIntensity: 0.5 });
+  const led = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.002, 0.02), ledMat);
+  led.position.set(0, 0.06, -0.06); droneGroup.add(led);
+  const battMat = new THREE.MeshStandardMaterial({ color: 0x884422, roughness: 0.7 });
+  const batt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.015, 0.04), battMat);
+  batt.position.set(0, -0.015, 0); droneGroup.add(batt);
+  scene.add(droneGroup);
+}
+
+// ---------- PHYSICS ----------
+function updatePhysics(dt) {
+  const thr = controls.throttle, p = controls.pitch, r = controls.roll, y = controls.yaw;
+
+  // motor mixing (Betaflight X)
+  const raw = [
+    thr + p * 0.35 + r * 0.35 - y * 0.25,
+    thr + p * 0.35 - r * 0.35 + y * 0.25,
+    thr - p * 0.35 + r * 0.35 + y * 0.25,
+    thr - p * 0.35 - r * 0.35 - y * 0.25
+  ];
+  // motor low-pass filter + clamp
+  const alphaM = dt / (MOTOR_TIME_CONST + dt);
+  for (let i = 0; i < 4; i++) {
+    drone.motorCmd[i] = drone.motorCmd[i] * (1 - alphaM) + Math.max(0, Math.min(1, raw[i])) * alphaM;
+  }
+  const m = drone.motorCmd;
+
+  // ACRO MODE: rate control
+  if (acroMode) {
+    // body axes: X=forward(roll), Y=up(yaw), Z=right(pitch)
+    // ω_x=roll: positive = right side down (D key)
+    // ω_y=yaw: positive = CCW from above = left turn (Q key)
+    // ω_z=pitch: positive = nose up (S key)
+    const targetAV = new THREE.Vector3(
+      r * MAX_ROLL_RATE,
+      -y * MAX_YAW_RATE,
+      p * MAX_PITCH_RATE
+    );
+    const error = new THREE.Vector3().copy(targetAV).sub(drone.angularVelocity);
+    drone.angularVelocity.x += error.x * RATE_STRENGTH * dt;
+    drone.angularVelocity.y += error.y * RATE_STRENGTH * dt;
+    drone.angularVelocity.z += error.z * RATE_STRENGTH * dt;
+  } else {
+    // ANGLE MODE: auto-level with spring-damper
+    const targetPitch = p * MAX_ANGLE;
+    const targetRoll = r * MAX_ANGLE;
+    const targetYawRate = -y * MAX_YAW_RATE;
+    const euler = new THREE.Euler().setFromQuaternion(drone.quaternion, 'YXZ');
+    // with 'YXZ': euler.z = pitch (around right axis), euler.x = roll (around forward axis)
+    const pErr = targetPitch - euler.z;
+    const rErr = targetRoll - euler.x;
+    drone.angularVelocity.z += (pErr * ANGLE_STRENGTH - drone.angularVelocity.z * ANGLE_DAMPING) * dt;
+    drone.angularVelocity.x += (rErr * ANGLE_STRENGTH - drone.angularVelocity.x * ANGLE_DAMPING) * dt;
+    drone.angularVelocity.y += (targetYawRate - drone.angularVelocity.y) * RATE_STRENGTH * dt;
+  }
+
+  // angular drag
+  drone.angularVelocity.multiplyScalar(1 - ANGULAR_DRAG * dt);
+
+  // quaternion update from angular velocity
+  const avLen = drone.angularVelocity.length();
+  if (avLen > 1e-10) {
+    const halfAngle = avLen * dt * 0.5;
+    const s = Math.sin(halfAngle) / avLen;
+    const dq = new THREE.Quaternion(
+      drone.angularVelocity.x * s, drone.angularVelocity.y * s, drone.angularVelocity.z * s, Math.cos(halfAngle)
+    );
+    drone.quaternion.multiply(dq);
+    drone.quaternion.normalize();
+  }
+
+  // forces
+  const totalThrust = (m[0] + m[1] + m[2] + m[3]) * MAX_THRUST_PER_MOTOR;
+  const bodyUp = new THREE.Vector3(0, 1, 0).applyQuaternion(drone.quaternion);
+  const thrustF = bodyUp.clone().multiplyScalar(totalThrust);
+  const gravF = new THREE.Vector3(0, -DRONE_MASS * GRAVITY, 0);
+  const speed = drone.velocity.length();
+  const dragF = drone.velocity.clone().multiplyScalar(-DRAG_COEF);
+  if (speed > 0.1) {
+    const quadDrag = drone.velocity.clone().normalize().multiplyScalar(-0.5 * AIR_DENSITY * REF_AREA * speed * speed);
+    dragF.add(quadDrag);
+  }
+  // ground effect boost when close to ground
+  const alt = drone.position.y - GROUND_ALT;
+  let groundEffect = 1;
+  if (alt < 0.5 && alt > 0) {
+    groundEffect = 1 + (0.5 - alt) * 0.4;
+  }
+  thrustF.multiplyScalar(groundEffect);
+
+  const netF = new THREE.Vector3().copy(thrustF).add(gravF).add(dragF);
+  const accel = netF.divideScalar(DRONE_MASS);
+  drone.velocity.add(accel.multiplyScalar(dt));
+  drone.position.add(drone.velocity.clone().multiplyScalar(dt));
+
+  // ground collision
+  if (drone.position.y < GROUND_ALT) {
+    drone.position.y = GROUND_ALT;
+    if (drone.velocity.y < 0) {
+      drone.velocity.y *= -0.15;
+      drone.velocity.x *= 0.9;
+      drone.velocity.z *= 0.9;
+    }
+    // level out on ground
+    if (alt < 0.05) {
+      const euler = new THREE.Euler().setFromQuaternion(drone.quaternion, 'YXZ');
+      euler.x *= 0.9; euler.z *= 0.9;
+      drone.quaternion.setFromEuler(euler);
+      drone.angularVelocity.multiplyScalar(0.9);
+    }
+  }
+
+  // motor RPM for visual
+  for (let i = 0; i < 4; i++) {
+    drone.motorRPM[i] += (m[i] * 12000 - drone.motorRPM[i]) * alphaM;
+  }
+}
+// ---------- CONTROLS ----------
+function setupControls() {
+  window.addEventListener('keydown', e => {
+    keys[e.key] = true;
+    if (e.key === ' ' || e.key === 'Tab') e.preventDefault();
+  });
+  window.addEventListener('keyup', e => { keys[e.key] = false; });
+  window.addEventListener('gamepadconnected', e => { gamepadIdx = e.gamepad.index; });
+  window.addEventListener('gamepaddisconnected', e => {
+    if (gamepadIdx === e.gamepad.index) gamepadIdx = -1;
+  });
+}
+
+function readControls(dt) {
+  // keyboard throttle
+  if (keys['r'] || keys['R']) controls.throttle = Math.min(1, controls.throttle + dt * 0.8);
+  if (keys['f'] || keys['F']) controls.throttle = Math.max(0, controls.throttle - dt * 0.8);
+
+  // keyboard pitch/roll/yaw
+  let kp = 0, kr = 0, ky = 0;
+  if (keys['w'] || keys['W']) kp = -1;
+  if (keys['s'] || keys['S']) kp = 1;
+  if (keys['a'] || keys['A']) kr = -1;
+  if (keys['d'] || keys['D']) kr = 1;
+  if (keys['q'] || keys['Q']) ky = -1;
+  if (keys['e'] || keys['E']) ky = 1;
+
+  // mode toggle
+  if (keys['Tab'] && !keys._tabPrev) { acroMode = !acroMode; keys._tabPrev = true; }
+  if (!keys['Tab']) keys._tabPrev = false;
+
+  // view toggle
+  if (keys[' '] && !keys._spacePrev) {
+    fpvView = !fpvView;
+    document.getElementById('fpv-overlay').classList.toggle('active', fpvView);
+    keys._spacePrev = true;
+  }
+  if (!keys[' ']) keys._spacePrev = false;
+
+  // gamepad
+  let gp = null;
+  if (gamepadIdx >= 0) {
+    const pads = navigator.getGamepads();
+    if (pads) gp = pads[gamepadIdx];
+  }
+
+  controls.pitch = kp;
+  controls.roll = kr;
+  controls.yaw = ky;
+
+  if (gp) {
+    // left stick Y = throttle (inverted: pull back = up)
+    const thrRaw = -gp.axes[1];
+    if (Math.abs(thrRaw) > 0.05) {
+      controls.throttle = Math.max(0, Math.min(1, (thrRaw + 1) / 2));
+    }
+    // left stick X = yaw
+    if (Math.abs(gp.axes[0]) > 0.05) controls.yaw = gp.axes[0];
+    // right stick Y = pitch (inverted)
+    if (Math.abs(-gp.axes[3]) > 0.05) controls.pitch = -gp.axes[3];
+    // right stick X = roll
+    if (Math.abs(gp.axes[2]) > 0.05) controls.roll = gp.axes[2];
+  }
+
+  // center deadzone
+  if (Math.abs(controls.pitch) < 0.02) controls.pitch = 0;
+  if (Math.abs(controls.roll) < 0.02) controls.roll = 0;
+  if (Math.abs(controls.yaw) < 0.02) controls.yaw = 0;
+}
+
+// ---------- CAMERA ----------
+function updateCamera() {
+  if (fpvView) {
+    // FPV camera: mounted on drone looking forward
+    cameraFPV.position.copy(drone.position);
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(drone.quaternion);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(drone.quaternion);
+    cameraFPV.up.copy(up);
+    cameraFPV.lookAt(drone.position.clone().add(forward));
+    activeCamera = cameraFPV;
+  } else {
+    // 3rd Person: behind pilot, looking at drone
+    const pilotPos = avatar.position;
+    const toDrone = new THREE.Vector3().copy(drone.position).sub(pilotPos);
+    const dirFlat = new THREE.Vector3(toDrone.x, 0, toDrone.z);
+    const dist = dirFlat.length();
+    if (dist > 0.1) {
+      dirFlat.normalize();
+    } else {
+      dirFlat.set(0, 0, 1);
+    }
+    // orbit camera behind pilot relative to drone direction
+    const chaseD = Math.min(CHASE_DIST + drone.position.y * 0.3, 12);
+    const chaseH = CHASE_HEIGHT + drone.position.y * 0.15;
+    const camPos = new THREE.Vector3()
+      .copy(pilotPos)
+      .sub(dirFlat.clone().multiplyScalar(chaseD));
+    camPos.y += chaseH;
+    camera3p.position.copy(camPos);
+    camera3p.lookAt(drone.position);
+    // make pilot face drone
+    const angle = Math.atan2(dirFlat.x, dirFlat.z);
+    avatar.rotation.y = angle;
+    activeCamera = camera3p;
+  }
+}
+
+// ---------- RENDER LOOP ----------
+function updatePropellers(dt) {
+  for (let i = 0; i < 4; i++) {
+    const rpm = drone.motorRPM[i];
+    if (rpm > 10) {
+      propellers[i].rotation.y += rpm / 60 * Math.PI * 2 * dt;
+    }
+  }
+}
+
+// Main update
+let lastTime = performance.now();
+function animate(time) {
+  const dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
+  flightTime += dt;
+
+  // fixed-step physics
+  accumulator += dt;
+  let steps = 0;
+  while (accumulator >= PHYSICS_DT && steps < 8) {
+    readControls(PHYSICS_DT);
+    updatePhysics(PHYSICS_DT);
+    accumulator -= PHYSICS_DT;
+    steps++;
+  }
+
+  // update drone model transform
+  droneGroup.position.copy(drone.position);
+  droneGroup.quaternion.copy(drone.quaternion);
+  updatePropellers(dt);
+
+  // update avatar
+  updateCamera();
+
+  // render
+  renderer.render(scene, activeCamera);
+
+  // update HUD
+  updateHUD();
+  updateOSD();
+
+  requestAnimationFrame(animate);
+}
+
+// ---------- HUD ----------
+function updateHUD() {
+  const alt = Math.max(0, drone.position.y - GROUND_ALT);
+  const spd = drone.velocity.length();
+  document.getElementById('hud-mode').textContent = acroMode ? 'ACRO MODE' : 'ANGLE MODE';
+  document.getElementById('hud-view').textContent = fpvView ? 'FPV HEADSET VIEW' : '3RD PERSON VIEW';
+  document.getElementById('hud-alt').textContent = 'ALT: ' + alt.toFixed(1) + ' m';
+  document.getElementById('hud-spd').textContent = 'SPD: ' + spd.toFixed(1) + ' m/s';
+  document.getElementById('hud-thr').textContent = 'THR: ' + Math.round(controls.throttle * 100) + '%';
+}
+
+function updateOSD() {
+  if (!fpvView) return;
+  const alt = Math.max(0, drone.position.y - GROUND_ALT);
+  const spd = drone.velocity.length();
+  document.getElementById('osd-alt').textContent = 'ALT: ' + alt.toFixed(1) + 'm';
+  document.getElementById('osd-spd').textContent = 'SPD: ' + (spd * 3.6).toFixed(1) + 'km/h';
+  document.getElementById('osd-mode').textContent = acroMode ? 'ACRO' : 'ANGL';
+  document.getElementById('osd-thr').textContent = 'THR: ' + Math.round(controls.throttle * 100) + '%';
+  const mins = Math.floor(flightTime / 60);
+  const secs = Math.floor(flightTime % 60);
+  document.getElementById('osd-time').textContent = 'TIME: ' +
+    String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+
+  // artificial horizon
+  const euler = new THREE.Euler().setFromQuaternion(drone.quaternion, 'YXZ');
+  const pitchDeg = euler.x * 180 / Math.PI;
+  const rollDeg = euler.z * 180 / Math.PI;
+  const ah = document.getElementById('artificial-horizon');
+  const horizonBg = document.getElementById('horizon-bg');
+  // roll rotation
+  ah.style.transform = 'translate(-50%, -50%) rotate(' + (-rollDeg) + 'deg)';
+  // pitch translation (pixels)
+  const pitchPx = pitchDeg * 2.5;
+  horizonBg.style.top = (-50 - pitchPx) + '%';
+}
+// ---------- INIT ----------
+function init() {
+  initScene();
+  initLighting();
+  initEnvironment();
+  initAvatar();
+  initDrone();
+  setupControls();
+  requestAnimationFrame(animate);
+}
+
+init();
+</script>
+</body>
+</html>
